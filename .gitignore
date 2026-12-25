@@ -1,0 +1,15 @@
+.venv/
+.env
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.ruff_cache/
+.DS_Store
+dist/
+build/
+runs/
+*.pt
+*.pth
+!docs/reference/policies/*.pt
