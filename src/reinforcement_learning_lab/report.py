@@ -1,5 +1,6 @@
 """Build readable local reports from the raw per-seed records."""
 
+import csv
 from collections import defaultdict
 
 import numpy as np
@@ -36,6 +37,16 @@ DETAIL = {
         ["average_gap", "last_gap", "row_payoff", "steps"],
     ),
 }
+
+
+def write_csv(path, rows, fields=None):
+    if not rows and fields is None:
+        return
+    fields = fields or dict.fromkeys(k for row in rows for k in row)
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(fields))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def comparison(groups, path):

@@ -40,7 +40,7 @@ rl-lab dock --agents dqn double-dqn --seeds 7 19 --save-policies
 rl-lab all --seeds 7 19 41 --save-policies --output runs/reproduction
 ```
 
-The last command reproduces the packaged report. Use a new or empty output directory. Omit the output option for a timestamped directory under `runs/`. A single run defaults to seed 7. Quick mode checks that each experiment runs with a smaller budget. Use full runs to compare methods.
+The last command reproduces the packaged report. Use a new or empty output directory. Omit the output option for a timestamped directory under `runs/`. The original six studies default to seed 7. Quick mode checks that each experiment runs with a smaller budget. Use full runs to compare methods.
 
 | Study | Full budget per seed | Quick budget |
 |---|---|---|
@@ -53,7 +53,84 @@ The last command reproduces the packaged report. Use a new or empty output direc
 
 The CLI writes `results.json` for the configuration, versions and per-run results and `metrics.csv` for individual measurements. Studies with curves add `curves.csv`. The dock and imitation reports include plots and `episodes.csv`. Blank fields identify inapplicable measurements. A blank seed denotes a fixed baseline, including the random-action baseline with its own fixed draw sequence. The report uses mean ± sample standard deviation across training seeds.
 
-## How the experiments work
+## Frozen-controller studies
+
+The two v0.2 studies are opt-in. `all` continues to mean the six studies above. Run these commands from the project root after installation.
+
+```bash
+python -m reinforcement_learning_lab robustness --quick
+python -m reinforcement_learning_lab bandits --quick
+python -m reinforcement_learning_lab robustness --seeds 7 19 41
+python -m reinforcement_learning_lab bandits --seeds 7 19 41
+```
+
+For these two commands, `--seeds` identifies saved **training checkpoints**. The default is 7 in quick mode and 7, 19, 41 in full mode. Each command uses `docs/reference/policies` in the checkout. Supply `--policies PATH` to select another directory containing the corresponding `ppo-SEED.pt`, `double-dqn-SEED.pt` and, for the sweep, `sac-SEED.pt` files. No optimizer runs. The archived six-study report retains its original version and scores.
+
+| Experiment | Full | Quick | Random streams |
+|---|---|---|---|
+| Original test | 256 starts at 0.24 and 0.15 | Same | Start seed 32071 |
+| Gain sweep | 2,048 starts at 0.15, 0.24, 0.30, 0.36 | 64 starts at the same gains | Start seed 93217 |
+| Synthetic arms | 100 replications × 500 rounds per scenario | 8 × 40 | Environment seeds 10001–10003, policy seeds 20001–20003 |
+| Controller selection | 100 replications × 200 episodes per checkpoint pair | 8 × 30 | Online start seed 30001, policy seed 40001 |
+| Fixed comparator | 4,096 independent reference starts per arm | 256 | Reference start seed 50001 |
+
+Override individual settings to try a smaller experiment. The probability vector replaces the three synthetic scenarios. The gain in the bandit command stays fixed for the entire docking experiment.
+
+```bash
+rl-lab robustness --seeds 7 --gains 0.18 0.24 0.32 --starts 512 --start-seed 93218 --tolerance 1e-6
+rl-lab bandits --seeds 19 --probabilities 0.4 0.6 0.6 --horizon 300 --replications 120 --epsilon 0.05 --prior 2 2 --gain 0.30 --dock-horizon 150
+```
+
+### Assess the last command
+
+[Notebook 13](../notebooks/13_docking_robustness.ipynb) checks the original scores, then uses [the sweep](../src/reinforcement_learning_lab/robustness.py) to pair starts across gains and controllers. PPO, Double DQN and discrete feedback share three forces. SAC and unrounded feedback share the continuous interval. Each fixed control runs once per batch and gain. For a change in gain, subtract the lower-gain score from the higher-gain score. The same-start differences in return, parking and effort are averaged over checkpoints within each start for the conditional standard error. For the sample standard deviation across training runs, average over starts within each checkpoint first.
+
+The simulator retries −1, 0 and +1 from every PPO state after tick 23 and checks the chosen action against the recorded ending. The first 23 rewards cancel, so compare the best legal parking reward with the actual final reward. Absolute differences up to $10^{-6}$ count as ties. The strict parking boundaries never use this tolerance.
+
+| Gain | PPO failures out of 6,144 | More reward | Tie | Less reward | No parking action |
+|---:|---:|---:|---:|---:|---:|
+| 0.15 | 0 | 0 | 0 | 0 | 0 |
+| 0.24 | 275 | 72 | 0 | 203 | 0 |
+| 0.30 | 728 | 672 | 0 | 56 | 0 |
+| 0.36 | 855 | 853 | 0 | 2 | 0 |
+
+All measured PPO failures in the sweep were speed violations alone. Going from 0.24 to 0.36 gained 250 parks and lost 830 across the three checkpoints. Mean return increased by 0.3105 while parking fell by 9.44 percentage points (start SE 0.67 points, training SD 0.51 points). The 6,144 evaluations reuse 2,048 starts.
+
+At 0.24 a terminal parking bonus could reverse the ranking for the 203 sacrifices if it exceeded the individual reward losses. At 0.36 the current reward already favors a successful alternative in 853 cases. This local comparison uses the true gain. A memoryless policy sees only position, velocity and remaining time. Testing a new objective or an adaptive policy would require a separate experiment.
+
+Open the generated `README.md` for plots and examples. `results.json` records settings and per-run scores. `metrics.csv` gives one row per controller, training seed, batch and gain. Join `episodes.csv` and `alternatives.csv` on these four fields plus zero-based start ID. The latter contains three rows per PPO ending, including successes. A blank best force or reward difference denotes infeasibility. `pairs.csv` gives individual contrasts, `pooled.csv` separates start SE and training SD, and `changes.csv` lists each lost or gained park. A start ID has meaning only within its batch.
+
+### Learn from one bit per choice
+
+[Notebook 14](../notebooks/14_multi_armed_bandits.ipynb) derives the updates implemented in [bandits.py](../src/reinforcement_learning_lab/bandits.py). The default true arm means are (0.1, 0.5, 0.9), (0.48, 0.50, 0.52) and (0.5, 0.5, 0.5), in that order. The evaluator draws a common reward table indexed by replication, round and arm. Uniform, ε-greedy (ε = 0.1), UCB1 and Thompson sampling (Beta(1, 1)) each use a NumPy generator seeded by the pair `[policy_seed, stream_id]`, with stream IDs 1 through 4 in this order. Only the selected bit enters the update. Each row of learners starts with empty counts. In the original EXP3 game both players adapt, so the expected payoff of an action can change over time.
+
+Cumulative pseudo-regret sums the best true mean minus the mean of the chosen arm each round. All maximizing arms count as optimal. The equal scenario therefore has zero pseudo-regret even when success counts differ. Uncertainty bands and error bars show one standard error across independent replications, conditional on each experiment's settings.
+
+For docking, choose discrete feedback, PPO or Double DQN before observing the initial state. The selected controller gets all 24 ticks. The evaluator batches the three potential outcomes for each fresh start and withholds return, effort and unchosen outcomes from the learner. Showing the start to the selector first would allow a contextual bandit. Training seeds change the neural weights. Online starts, selector streams and reference starts are paired across checkpoint experiments. Synthetic experiments run once per scenario.
+
+For each checkpoint pair, freeze the arm with the highest **estimated** parking rate on the separate reference batch, breaking ties in arm order. Shortfall counts that arm's actual parks minus the selector's parks on the same online starts. It includes both exploration and decisions based on limited evidence. It can be negative. The estimated pseudo-regret instead uses the gaps between reference rates. Neither statistic uses a controller picked in hindsight for each start.
+
+| Checkpoint seed | Reference choice | Uniform | ε-greedy | UCB1 | Thompson |
+|---:|---|---:|---:|---:|---:|
+| 7 | Discrete feedback | 22.98 | 5.75 | 10.35 | 3.35 |
+| 19 | Double DQN | 3.98 | 2.07 | 3.71 | 2.00 |
+| 41 | Double DQN | 3.10 | 1.82 | 2.76 | 1.70 |
+
+Cells show the mean shortfall in parks over 200 episodes at gain 0.24 across 100 replications. The reference choice can be wrong on a finite sample. The reported standard errors exclude uncertainty in that choice and variability from future training runs.
+
+The report links to `results.json` with experiment settings, means and standard errors, `metrics.csv` with each replication's scores and pull counts, and one compressed NumPy archive per scenario or checkpoint pair. In each archive, `potential` has axes (replication, round, arm). Method names prefix the action and reward arrays. Docking adds `reference` with axes (reference start, arm) and per-method returns and effort. For example, run this in the generated full bandit report directory to reconstruct a measured shortfall.
+
+```python
+import numpy as np
+
+with np.load("dock-7.npz", allow_pickle=False) as data:
+    arm = data["reference"].mean(axis=0).argmax()
+    fixed = data["potential"][:, :, arm].sum(axis=1)
+    online = data["thompson_rewards"].sum(axis=1)
+    print((fixed - online).mean())  # 3.35 with the default full settings
+```
+
+## How the original experiments work
 
 ### Prediction, control and planning
 
@@ -84,7 +161,7 @@ Every network uses two tanh hidden layers of width 48 and an Adam optimizer. All
 
 Both replay-based methods use [a ring buffer](../src/reinforcement_learning_lab/replay.py) of 20,000 transitions with uniform sampling and one learning iteration per vectorized environment step after warm-up. For actor-critic methods `updates` counts actor steps. During evaluation, discrete controllers choose the highest-scoring action and SAC uses the squashed Gaussian location. The hand-written feedback baseline computes $a=\operatorname{clip}(-3x-3v,-1,1)$. Its discrete variant rounds that action. The random baseline uses a uniform discrete action with seed 6563.
 
-This task tests a small fully observed system under two gains. A high score gives limited information about other physics, long horizons or real equipment. The strongest reference score depends on the metric you prioritize.
+The original benchmark tests a small system under two gains. Position, velocity and time are observable. The motor gain is hidden. A high score gives limited information about other physics, long horizons or real equipment. The strongest reference score depends on the metric you prioritize.
 
 ### Hidden information and opponents
 
@@ -101,6 +178,7 @@ python -m ruff check .
 python -m ruff format --check .
 python -m pytest -q
 python tools/check_notebooks.py
+python -m reinforcement_learning_lab all --quick
 ```
 
 The notebook checker validates each file and runs it in a fresh Python process with an in-process IPython kernel. Use `python tools/check_notebooks.py --match "07*"` for a single lesson. Add `--write` to refresh stored outputs. The tests exercise analytic backups, gradients, boundary masks, exact solutions, replay, controller round trips, packaged policy scores and the CLI. The [CI workflow](../.github/workflows/checks.yml) runs the same checks on Python 3.12.
